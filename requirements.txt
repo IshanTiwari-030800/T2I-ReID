@@ -1,0 +1,17 @@
+# Python 3.10, ROCm 6.2.4 (AMD GPUs)
+--extra-index-url https://download.pytorch.org/whl/rocm6.2.4
+torch==2.6.0+rocm6.2.4
+torchvision==0.21.0+rocm6.2.4
+pytorch-triton-rocm==3.2.0
+clip @ git+https://github.com/openai/CLIP.git@d05afc436d78f1c48dc0dbf8e5980a9d471f35f6
+ftfy==6.3.1
+regex==2026.9.29
+tqdm==4.70.1
+einops==0.8.2
+numpy==2.2.6
+pillow==12.3.0
+omegaconf==2.4.0
+PyYAML==6.0.4
+wandb==0.31.3
+protobuf==7.36.2
+pydantic==2.14.4

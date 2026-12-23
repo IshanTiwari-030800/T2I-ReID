@@ -44,11 +44,7 @@ if [ -z "${PIN_GPU:-}" ]; then
 fi
 
 # --- Environment ---
-module purge
-module load python/3.11
-module load rocm/6.2.4
-source "/apps/software/anaconda3/etc/profile.d/conda.sh"
-conda activate TransReID
+PY=/mnt/data/ishant/venvs/t2i-reid/bin/python
 cd "$PROJECT_DIR"
 
 export ROCR_VISIBLE_DEVICES="${GPU_UUIDS[$PIN_GPU]}"
@@ -62,9 +58,9 @@ echo "Node:    $(hostname)"
 echo "Date:    $(date)"
 echo "Commit:  $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . || echo ' (dirty)')"
 echo "GPU:     physical $PIN_GPU ($ROCR_VISIBLE_DEVICES); Slurm slots ${JOB_GPUS:-?}"
-python -c "import torch; assert torch.cuda.device_count() == 1, torch.cuda.device_count(); print('GPU:', torch.cuda.get_device_name(0))"
+$PY -c "import torch; assert torch.cuda.device_count() == 1, torch.cuda.device_count(); print('GPU:', torch.cuda.get_device_name(0))"
 echo "============================================"
 
-python train.py --config "$CONFIG" "$@"
+$PY train.py --config "$CONFIG" "$@"
 
 echo "Done at $(date)"

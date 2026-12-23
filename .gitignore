@@ -1,6 +1,5 @@
-/slurm
-/logs
-/configs
-/__pycache__
+logs/
+wandb/
 __pycache__/
 *.egg-info/
+.ipynb_checkpoints/

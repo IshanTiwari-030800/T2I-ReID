@@ -14,7 +14,7 @@
 
 set -uo pipefail
 CONFIG="$1"
-OUT=/mnt/data/ishant/T2I-ReID/logs/smoke
+OUT=/mnt/data/ishant/T2I-ReID/logs/smoke_${SLURM_JOB_ID:-local}
 rm -rf "$OUT"
 Q="log.max_iters_per_epoch=30 log.every=10 log.eval_every=1 log.eval_max_queries=200 wandb.mode=offline output_dir=$OUT"
 
