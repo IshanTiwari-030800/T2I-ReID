@@ -58,13 +58,17 @@ class DeformableAttention(nn.Module):
         """
 
         cells = torch.arange(self.grid_size, device=locations.device, dtype=torch.float32)
+
         with torch.autocast(locations.device.type, enabled=False):
+
             coord = locations.float() * self.grid_size - 0.5                                   # [N, Q, H, P, 2]
             tent = (1 - (coord[..., None] - cells).abs()).clamp(min=0)                        # [N, Q, H, P, 2, 14]
+
             # two operands at a time, so the contraction over P is one batched matmul (a three-operand einsum can
             # materialise the [N, Q, H, P, 14, 14] outer product first)
             weighted_y = weights.float()[..., None] * tent[..., 1, :]                           # [N, Q, H, P, 14]
             M = torch.einsum('nqhpy,nqhpx->nhqyx', weighted_y, tent[..., 0, :])                   # [N, H, Q, 14, 14]
+
         out = torch.einsum('nhqyx,nhdyx->nqhd', M.to(values.dtype), values)                     # [N, Q, H, d]
         return self.out_proj(rearrange(out, 'n q h d -> n q (h d)'))
 
@@ -126,12 +130,16 @@ class TextGuidedDeformable(nn.Module):
         tokens, mask, t = text
         V = image_tokens[ij]                                                                # [N, 197, D]
         locations, weights = self.offsets(tokens[ti], mask[ti], V)                         # steps 2-4
+
         if values is None:
             values = self.deform.project_values(image_tokens[:, 1:])
+
         D = self.deform(values[ij], locations, weights)                                    # step 5, [N, 196, D]
         g = D.mean(dim=1)                                                                   # step 6
+
         if self.pool == 'cls_residual':
             g = V[:, 0] + self.gamma * g
+
         score = F.cosine_similarity(t[ti].float(), g.float(), dim=-1)                       # step 7
         return {'score': score, 'image_feat': g, 'locations': locations}
 
@@ -143,6 +151,7 @@ class TextGuidedDeformable(nn.Module):
         B = len(image)
         idx = torch.arange(B, device=image.device)
         ti, ij = idx.repeat_interleave(B), idx.repeat(B)                                    # pair k = (k // B, k % B)
+        
         if self.training and self.checkpoint_pairs:
             values = self.deform.project_values(image_tokens[:, 1:])
             chunks = [checkpoint(self.score_pairs, text, image_tokens, ti[s:s + self.checkpoint_pairs],

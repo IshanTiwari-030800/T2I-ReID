@@ -18,7 +18,6 @@ def sdm_loss(image_feat, text_feat, pids, temperature=0.02, eps=1e-8):
     sim = F.normalize(text_feat.float(), dim=-1) @ F.normalize(image_feat.float(), dim=-1).t()
     return sdm_loss_from_sim(sim, pids, temperature, eps)
 
-
 def sdm_loss_from_sim(sim, pids, temperature=0.02, eps=1e-8):
 
     """SDM on a precomputed [B, B] cosine-similarity matrix, sim[i, j] = s(caption i, image j). Rows give the
@@ -31,7 +30,6 @@ def sdm_loss_from_sim(sim, pids, temperature=0.02, eps=1e-8):
     t2i = sim.float() / temperature
     kl = lambda logits: (logits.softmax(1) * (logits.log_softmax(1) - torch.log(target + eps))).sum(1).mean()
     return kl(t2i) + kl(t2i.t())
-
 
 def id_loss(image_logits, text_logits, pids):
 

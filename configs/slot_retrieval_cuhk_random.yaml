@@ -1,0 +1,100 @@
+# slot_retrieval_cuhk.yaml with random batches (approved 16 Dec 2026) and the best epoch chosen on val.
+# Slot retrieval on CUHK-PEDES. Same model, losses, optimiser, schedule and batch layout as configs/slot_retrieval.yaml
+# (T2I-VeRW). Differences, approved by Ishant on 15 Dec 2026: image size 384x128, and 'absent' labels only for
+# grounding.absent_parts. Data-driven: 'pose' phrases (no boxes) and zero-area boxes are not used.
+#   sbatch --gres=gpu:1 --cpus-per-task=16 --job-name=t2i-slots-cuhk --output=logs/slurm/%x_%j.log slurm/train_ddp.sh configs/slot_retrieval_cuhk_random.yaml
+
+experiment: slot_retrieval_cuhk_random
+seed: 1
+device: cuda
+output_dir: /mnt/data/ishant/T2I-ReID/logs/slot_retrieval_cuhk_random
+resume: true
+
+model:
+  name: clip_vitb_16
+  clip_ckpt: null                 # null = OpenAI ViT-B/16; or a CLIP checkpoint path, e.g. /mnt/data/ishant/pretrained_weights/clip_ViT-B-8.pt
+  embed_dim: 512
+  num_slots: 8                    # K
+  num_layers: 3                   # L
+  num_heads: 8                    # deformable heads
+  num_points: 4                   # M, per head per level
+  multi_scale: false              # add an intermediate CLIP layer as a second level
+  mid_layer: 8
+  dropout: 0.0
+
+grounding:
+  own_file: grounding_annotations.jsonl
+  cross_glob: grounding_cross_shard*of*.jsonl
+  # Cross-image labels from the best OWLv2 score: >= visible_from = visible with boxes; < absent_below = absent, but only
+  # for absent_parts (parts scoring < 0.05 on at most 10% of their own photos); everything else = unknown (skipped).
+  absent_below: 0.05
+  visible_from: 0.2
+  absent_parts: [person, bag, upper_clothes, dress]
+  skip_parts: [pose]
+  drop_flat_boxes: true
+
+data:
+  root: /mnt/data/ishant/datasets/CUHK-PEDES
+  ann_file: caption_all_split.json        # standard split, from make_split.py
+  test_split: test
+  select_split: val               # best epoch chosen on val; test reported at every eval
+  image_prefix: imgs/             # file_path = image_prefix + the image name used by the grounding files
+  image_size: [384, 128]
+  holdout_frac: 0                 # >0: hold out this fraction of train ids as the evaluation set (hyperparameter search)
+  holdout_seed: 0
+  sampler: random                     # pk (P ids x K images) | random (plain shuffled batches of P*K)
+  P: 20                           # identities per global batch
+  K: 4                            # (image, caption) pairs per identity -> global batch 80
+  test_batch_size: 256
+  num_workers: 14
+  aug:
+    pad_crop: 10
+    random_erasing: 0.5           # no horizontal flip: captions name sides
+
+loss:
+  temperature: 0.02               # SDM
+  sdm_weight: 1.0
+  id_weight: 1.0
+  tau_a: 0.07                     # phrase -> slot soft assignment
+  lam: 0.5                        # S = cos(t, g) + lam * S_phrase
+  phrase_temperature: 0.02
+  phrase_weight: 1.0
+  box_tau: 0.02                   # soft inside-box membership, normalised image coordinates
+  box_weight: 1.0
+  ref_weight: 1.0
+  vis_weight: 1.0
+  deep_supervision: true          # box + ref losses on every decoder layer (Deformable DETR aux losses; without them
+                                  # the refinement heads of all but the last layer get no gradient, since refs are detached)
+
+optim:
+  lr: 1.0e-5
+  head_lr: 1.0e-4
+  offset_lr_mult: 0.1             # sampling offsets + reference points (Deformable DETR)
+  weight_decay: 4.0e-5
+  betas: [0.9, 0.999]
+  grad_clip: 1.0
+  epochs: 100
+  warmup_epochs: 5
+  warmup_factor: 0.1
+  amp: bf16
+
+eval:
+  top_n: 100                      # stage-1 candidates re-ranked by S
+  lam_sweep: [0.25, 1.0, 2.0, 4.0]  # extra lambdas reported at every eval (lambda is not used in training)
+
+save:
+  weights: true                   # model_best.pth / model_final.pth
+  resume: true                    # checkpoint_latest.pth after every epoch
+
+log:
+  every: 10
+  eval_every: 10
+  max_iters_per_epoch: null
+
+wandb:
+  enabled: true
+  project: t2i-reid
+  name: null
+  tags: [slot_retrieval, clip_vitb_16, cuhk_pedes]
+  paper: {IRRA_R1: 73.38, IRRA_R5: 89.93, IRRA_R10: 93.71, IRRA_mAP: 66.13, IRRA_mINP: 50.24}   # published, CUHK-PEDES
+  mode: online

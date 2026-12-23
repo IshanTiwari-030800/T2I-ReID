@@ -1,0 +1,93 @@
+# Visibility-aware deformable slot retrieval (train_slots.py, model/slot_retrieval.py). DDP on 2 GPUs:
+#   torchrun --nproc_per_node 2 train_slots.py --config configs/slot_retrieval.yaml [key=value ...]
+# Optimiser, schedule, augmentation and eval cadence copied from exp4_pseudo_text (the last T2I-ReID run).
+
+experiment: slot_retrieval
+seed: 1
+device: cuda
+output_dir: /mnt/data/ishant/T2I-ReID/logs/slot_retrieval
+resume: true
+
+model:
+  name: clip_vitb_16
+  clip_ckpt: null                 # null = OpenAI ViT-B/16; or a CLIP checkpoint path, e.g. /mnt/data/ishant/pretrained_weights/clip_ViT-B-8.pt
+  embed_dim: 512
+  num_slots: 8                    # K
+  num_layers: 3                   # L
+  num_heads: 8                    # deformable heads
+  num_points: 4                   # M, per head per level
+  multi_scale: false              # add an intermediate CLIP layer as a second level
+  mid_layer: 8
+  dropout: 0.0
+
+grounding:
+  own_file: grounding_annotations.jsonl
+  cross_glob: grounding_cross_shard*of*.jsonl
+  # Cross-image (phrase, other photo of the same id) labels from the best OWLv2 value-box score, picked by Ishant from
+  # datasets/T2I-VeRW/cutoff_examples (7 Dec 2026): < absent_below = absent, >= visible_from = visible with box, in
+  # between = unknown (skipped). absent_below null = no cross labels (own-image labels only).
+  absent_below: 0.05
+  visible_from: 0.2
+
+data:
+  root: /mnt/data/ishant/datasets/T2I-VeRW
+  ann_file: annotations/reid_with_mask_prompt_and_boxes_filepath_prefixid_idsplit_70_30.json
+  test_split: val
+  image_size: [224, 224]
+  holdout_frac: 0                 # >0: hold out this fraction of train ids as the evaluation set (hyperparameter search)
+  holdout_seed: 0
+  sampler: pk                     # pk (P ids x K images) | random (plain shuffled batches of P*K)
+  P: 20                           # identities per global batch
+  K: 4                            # images per identity -> global batch 80 (40 per GPU on 2 GPUs)
+  test_batch_size: 256
+  num_workers: 12
+  aug:
+    pad_crop: 10
+    random_erasing: 0.5           # no horizontal flip: captions name sides
+
+loss:
+  temperature: 0.02               # SDM
+  sdm_weight: 1.0
+  id_weight: 1.0
+  tau_a: 0.07                     # phrase -> slot soft assignment
+  lam: 0.5                        # S = cos(t, g) + lam * S_phrase
+  phrase_temperature: 0.02
+  phrase_weight: 1.0
+  box_tau: 0.02                   # soft inside-box membership, normalised image coordinates
+  box_weight: 1.0
+  ref_weight: 1.0
+  vis_weight: 1.0
+  deep_supervision: true          # box + ref losses on every decoder layer (Deformable DETR aux losses; without them
+                                  # the refinement heads of all but the last layer get no gradient, since refs are detached)
+
+optim:
+  lr: 1.0e-5
+  head_lr: 1.0e-4
+  offset_lr_mult: 0.1             # sampling offsets + reference points (Deformable DETR)
+  weight_decay: 4.0e-5
+  betas: [0.9, 0.999]
+  grad_clip: 1.0
+  epochs: 100
+  warmup_epochs: 5
+  warmup_factor: 0.1
+  amp: bf16
+
+eval:
+  top_n: 100                      # stage-1 candidates re-ranked by S
+  lam_sweep: [0.25, 1.0, 2.0, 4.0]  # extra lambdas reported at every eval (lambda is not used in training)
+
+save:
+  weights: true                   # model_best.pth / model_final.pth
+  resume: true                    # checkpoint_latest.pth after every epoch
+
+log:
+  every: 10
+  eval_every: 10
+  max_iters_per_epoch: null
+
+wandb:
+  enabled: true
+  project: t2i-reid
+  name: null
+  tags: [slot_retrieval, clip_vitb_16]
+  mode: online

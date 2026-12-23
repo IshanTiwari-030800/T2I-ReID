@@ -309,7 +309,20 @@ class SpatialTokens(nn.Module):
         dim: int = 512,
     ):
 
-        """C: one learned token per patch query, plus each query's reference point (patch centre, normalised (x, y))."""
+        """C: one learned token per patch query, plus each query's reference point (patch centre, normalised (x, y)).
+        
+        Returns a learnable grid of positional embeddings of spatial tokens, to learn the offset for each query embeddings
+        
+        Args - 
+
+            1. grid_size: (num_tokens, dim) = the shape of the grid used to learn the sampling points for image querues
+            2. dim: int = the embedding dim for positional embeddings
+            3. batch_size: int
+
+        returns -
+
+            1. batched learnable spatial tokens.
+        """
         super().__init__()
 
         self.grid_size = grid_size
@@ -399,7 +412,7 @@ class TextGuidedOffsets(nn.Module):
     ):
 
         patches = image_tokens[:, 1:]                                               # [B, 196, d], drop CLS
-        text = self.text_enricher(text_tokens, patches)                             # [B, 77, d]
+        text = self.text_enricher(text_tokens, patches)                             # [B, 77, d], enrich text tokens with image features
         c = self.spatial_tokens(text.shape[0])                                      # [B, 196, d]
         c = self.spatial_decoder(c, text, context_mask=text_mask)                   # C̃: padding words masked
         offsets, weights = self.offset_head(self.norm(c))

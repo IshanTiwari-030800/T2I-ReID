@@ -57,6 +57,7 @@ def set_seed(seed):
 
 
 def setup_logger(output_dir, resume):
+
     logger.setLevel(logging.INFO)
     fmt = logging.Formatter('%(asctime)s %(levelname)s: %(message)s')
     for handler in (logging.StreamHandler(sys.stdout),
@@ -92,7 +93,6 @@ def build_loaders(cfg, dataset):
     gallery = DataLoader(ImageDataset(dataset.gallery, test_transform), batch_size=cfg.data.test_batch_size, **common)
     return train, query, gallery
 
-
 def build_model(cfg, num_classes):
 
     """cfg.model.arch: 'text_guided_deformable' (Experiment 1) or 'dual_encoder' (plain CLIP, CLS vs EOT)."""
@@ -106,7 +106,6 @@ def build_model(cfg, num_classes):
                                     num_heads=m.num_heads, num_points=m.num_points, text_depth=m.text_depth,
                                     spatial_depth=m.spatial_depth, dropout=m.dropout, pool=m.pool)
     raise ValueError(f'unknown model.arch {m.arch!r}')
-
 
 def build_optimizer(cfg, model):
 
@@ -126,7 +125,6 @@ def build_optimizer(cfg, model):
                     for (lr_key, decay_key), params in sorted(groups.items())]
     return torch.optim.AdamW(param_groups, betas=tuple(cfg.optim.betas))
 
-
 def build_scheduler(cfg, optimizer, total_steps, steps_per_epoch):
 
     """Per-step LR multiplier: linear warmup from warmup_factor to 1, then cosine decay to 0."""
@@ -141,7 +139,6 @@ def build_scheduler(cfg, optimizer, total_steps, steps_per_epoch):
         return 0.5 * (1 + math.cos(math.pi * min(progress, 1.0)))
 
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
-
 
 def save_checkpoint(path, **state):
 
@@ -160,7 +157,6 @@ def wandb_log(data, step):
     if wandb.run is not None and step >= wandb.run.starting_step:
         wandb.log(data, step=step)
 
-
 # ----------------------------------------------------------------------------------------------------------------
 # Evaluation
 # ----------------------------------------------------------------------------------------------------------------
@@ -171,7 +167,6 @@ def evaluate(model, query_loader, gallery_loader, device, autocast, cfg):
         return evaluate_pairwise(model, query_loader, gallery_loader, device, autocast,
                                  cfg.log.eval_pairs_per_chunk, cfg.log.eval_max_queries)
     return evaluate_dual(model, query_loader, gallery_loader, device, autocast)
-
 
 @torch.no_grad()
 def evaluate_pairwise(model, query_loader, gallery_loader, device, autocast, pairs_per_chunk, max_queries=None):
@@ -216,7 +211,6 @@ def evaluate_pairwise(model, query_loader, gallery_loader, device, autocast, pai
     model.train()
 
     return metrics
-
 
 @torch.no_grad()
 def evaluate_dual(model, query_loader, gallery_loader, device, autocast):
@@ -436,7 +430,6 @@ def main():
     logger.info(f"Done. Best mAP {best['mAP']:.2f} at epoch {best['epoch']}")
     if wandb.run is not None:
         wandb.finish()
-
 
 if __name__ == '__main__':
     main()

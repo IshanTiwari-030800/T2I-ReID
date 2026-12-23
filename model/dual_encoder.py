@@ -22,7 +22,7 @@ class DualEncoder(nn.Module):
         nn.init.zeros_(self.classifier.bias)
 
     def encode_image(self, image):
-        return encode_image_tokens(self.clip, image)[:, 0]                                  # [B, D]
+        return encode_image_tokens(self.clip, image)[:, 0]                                  # [B, D] CLS tokens per image
 
     def encode_text(self, caption):
         tokens = encode_text_tokens(self.clip, caption)

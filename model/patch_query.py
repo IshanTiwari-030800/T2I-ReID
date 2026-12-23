@@ -15,7 +15,8 @@ __all__ = ['PatchQueryOffsets', 'PatchQueryDeformable']
 
 class PatchQueryOffsets(nn.Module):
 
-    """Steps 2-4 of Experiment 2. Each of the 196 CLIP patch tokens (plus a fixed 2-D position) cross-attends to the
+    """
+    Steps 2-4 of Experiment 2. Each of the 196 CLIP patch tokens (plus a fixed 2-D position) cross-attends to the
     caption tokens; the text-conditioned patch then predicts its own H×P sampling offsets and weights.
 
     text_conditioning=False (control): the caption is replaced by one learned token, so the network is identical but
@@ -28,12 +29,14 @@ class PatchQueryOffsets(nn.Module):
         super().__init__()
 
         self.grid_size, self.text_conditioning = grid_size, text_conditioning
+
         # CLIP patch tokens have norm ~7.4 and sincos_2d rows norm 16, so the position starts at norm 4 (learnable).
         self.register_buffer('pos', sincos_2d(grid_size, dim), persistent=False)
         self.pos_scale = nn.Parameter(torch.tensor(float(pos_scale)))
         self.null_context = None if text_conditioning else nn.Parameter(0.02 * torch.randn(1, 1, dim))
         self.enricher = CrossAttentionTransformer(query_dim=dim, context_dim=dim, embed_dim=dim, dropout=dropout,
                                                   depth=depth, num_heads=num_heads)
+
         self.norm = nn.LayerNorm(dim)
         self.offset_head = OffsetHead(dim, num_heads, num_points)
         self._init_offsets(init_radius)
@@ -44,8 +47,10 @@ class PatchQueryOffsets(nn.Module):
 
     def _init_offsets(self, init_radius):
 
-        """OffsetHead puts point p of head h at p+1 patches along direction h, which leaves most of P=16 points
-        off the 14×14 map (zero padding: no value, no gradient). Space the P points evenly out to init_radius."""
+        """
+        OffsetHead puts point p of head h at p+1 patches along direction h, which leaves most of P=16 points
+        off the 14×14 map (zero padding: no value, no gradient). Space the P points evenly out to init_radius.
+        """
 
         h, p = self.offset_head.h, self.offset_head.p
         theta = torch.arange(h) * (2 * math.pi / h)
@@ -58,18 +63,23 @@ class PatchQueryOffsets(nn.Module):
     def forward(self, text_tokens, text_mask, image_tokens):
 
         """text_tokens [N, 77, D], text_mask [N, 77] (ignored by the control), image_tokens [N, 197, D]
-        -> locations [N, 196, H, P, 2] in [0, 1], weights [N, 196, H, P] (softmax over P)."""
+        -> locations [N, 196, H, P, 2] in [0, 1], weights [N, 196, H, P] (softmax over P).
+        
+        Predicts query offsets using text enriched image tokens. 
+        """
 
         x = image_tokens[:, 1:] + self.pos_scale * self.pos.to(image_tokens.dtype)         # [N, 196, D], drop CLS
+
         if self.text_conditioning:
             context, mask = text_tokens, text_mask
         else:
             context, mask = self.null_context.expand(len(x), -1, -1).to(x.dtype), None
+
         x = self.enricher(x, context, context_mask=mask)                                    # text-conditioned patches
         offsets, weights = self.offset_head(self.norm(x))
         locations = self.reference_points[None, :, None, None] + offsets / self.grid_size
-        return locations, weights
 
+        return locations, weights
 
 class PatchQueryDeformable(TextGuidedDeformable):
 
