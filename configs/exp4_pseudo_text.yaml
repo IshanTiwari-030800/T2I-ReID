@@ -1,0 +1,73 @@
+# Experiment 4: query-conditioned pseudo-text tokens (code: model/pseudo_text.py). Each gallery image is written out as K
+# soft word embeddings, generated given the query, fed through CLIP's text transformer, and compared with the query
+# through a shared MLP head. Same data, optimiser, schedule, batch and evaluation as Experiment 2
+# (configs/exp2_patch_query.yaml); differences are marked "Exp2:". Loss terms marked NEW are not in any sibling run.
+#
+#   python train.py --config configs/exp4_pseudo_text.yaml [key=value ...]
+
+experiment: exp4_pseudo_text
+seed: 1
+device: cuda
+output_dir: /mnt/data/ishant/T2I-ReID/logs/exp4_pseudo_text
+resume: true                      # continue from output_dir/checkpoint_latest.pth when it exists
+
+model:
+  name: clip_vitb_16
+  arch: pseudo_text               # Exp2: patch_query_deformable
+  embed_dim: 512
+  num_slots: 16                   # K pseudo word tokens per (query, image) pair. NEW
+  num_heads: 8
+  depth: 2                        # generator layers (slots read the patch tokens). NEW
+  mlp_ratio: 2
+  head_hidden: 1024               # shared MLP head applied to the query feature and the pseudo-text feature. NEW
+  # B^2 pairs per step, each a generator pass + a CLIP text-transformer pass over K+2 tokens; scored in chunks of this
+  # many under activation checkpointing (same loss and gradients). Same value as Exp2; 0 = off.
+  checkpoint_pairs: 1600
+
+data:
+  root: /mnt/data/ishant/datasets/T2I-VeRW
+  ann_file: annotations/reid_with_mask_prompt_and_boxes_filepath_prefixid_idsplit_70_30.json
+  test_split: val
+  image_size: [224, 224]
+  # Exp2 and Exp1 use B=80; memory and speed of this model are not yet measured (smoke job logs peak mem).
+  batch_size: 80
+  test_batch_size: 1024
+  num_workers: 16
+  aug:
+    hflip: false                  # captions name sides ("upper left of the windshield"); flipping contradicts them
+    pad_crop: 10
+    random_erasing: 0.5
+
+loss:
+  temperature: 0.02
+  sdm_weight: 1.0
+  id_weight: 1.0                  # on the image-only pseudo caption and the query, never on a query-conditioned one
+  ground_weight: 1.0              # NEW: pseudo caption of image j must match image j's own caption embedding
+  copy_weight: 1.0                # NEW: anti-copy hinge, pseudo caption closer to its image's caption than to a foreign query
+  copy_margin: 0.1                # NEW
+
+optim:
+  lr: 1.0e-5                      # CLIP backbone
+  head_lr: 1.0e-4                 # newly initialised modules
+  weight_decay: 4.0e-5            # not applied to biases, norms or learned tokens
+  betas: [0.9, 0.999]
+  grad_clip: 1.0
+  epochs: 100                     # Exp1: 200 (its best eval was at epoch 80, then it overfit)
+  warmup_epochs: 5                # 5% of training, as in Exp1; linear from warmup_factor * lr
+  warmup_factor: 0.1              # then cosine annealing from lr to 0
+  amp: bf16
+
+log:
+  every: 10
+  eval_every: 10                  # epochs (+ the last), as Exp2
+  eval_at_start: false
+  max_iters_per_epoch: null
+  eval_pairs_per_chunk: 4096      # full pairwise eval = 19.4M pairs; time not yet measured for this model
+  eval_max_queries: null
+
+wandb:
+  enabled: true
+  project: t2i-reid
+  name: null                      # null: the basename of output_dir
+  tags: [exp4, pseudo_text, clip_vitb_16]
+  mode: online

@@ -3,7 +3,7 @@
 import torch
 import torch.nn.functional as F
 
-__all__ = ['sdm_loss', 'sdm_loss_from_sim', 'id_loss']
+__all__ = ['sdm_loss', 'sdm_loss_from_sim', 'id_loss', 'pseudo_text_losses']
 
 
 def sdm_loss(image_feat, text_feat, pids, temperature=0.02, eps=1e-8):
@@ -38,3 +38,32 @@ def id_loss(image_logits, text_logits, pids):
     """ID classification on both modalities through a shared classifier (train-time only), averaged as in IRRA."""
     
     return (F.cross_entropy(image_logits.float(), pids) + F.cross_entropy(text_logits.float(), pids)) / 2
+
+
+def pseudo_text_losses(pseudo, null, text_feat, pids, margin=0.1):
+
+    """Anti-cheating terms of the pseudo-text model (Experiment 4). The targets are detached caption embeddings.
+
+    pseudo [B, B, D]: pseudo[i, j] is the pseudo caption of image j written for query i. null [B, D]: image-only
+    pseudo captions. text_feat [B, D]: the real caption embeddings (caption j describes image j).
+
+    ground: every pseudo caption must match its own image's caption embedding, whatever the query was.
+    copy:   for a query of another vehicle, the pseudo caption must be closer to its image's caption than to the query
+            by `margin`; writing the query back out is penalised.
+    Returns (ground, copy, stats) with stats = copy_cos / own_cos (mean cosine to the query / to the image's own
+    caption over different-vehicle pairs) and cond_shift (1 - cos between conditioned and image-only pseudo caption).
+    """
+
+    t = F.normalize(text_feat.detach().float(), dim=-1)
+    p = F.normalize(pseudo.float(), dim=-1)
+    p0 = F.normalize(null.float(), dim=-1)
+    to_own = torch.einsum('ijd,jd->ij', p, t)                            # cos(pseudo[i, j], caption j)
+    to_query = torch.einsum('ijd,id->ij', p, t)                          # cos(pseudo[i, j], caption i)
+    ground = ((1 - to_own).mean() + (1 - (p0 * t).sum(-1)).mean()) / 2
+    neg = pids[:, None] != pids[None, :]
+    copy = F.relu(to_query - to_own + margin)[neg].mean() if neg.any() else ground.new_zeros(())
+    with torch.no_grad():
+        stats = {'copy_cos': to_query[neg].mean().item() if neg.any() else 0.0,
+                 'own_cos': to_own[neg].mean().item() if neg.any() else 0.0,
+                 'cond_shift': (1 - torch.einsum('ijd,jd->ij', p, p0)).mean().item()}
+    return ground, copy, stats

@@ -27,8 +27,8 @@ from torch.utils.data import DataLoader
 
 from t2i_reid.data import T2IVeRW, ImageTextDataset, ImageDataset, TextDataset, build_transform
 from t2i_reid.data.dataset import CLIP_MEAN, CLIP_STD
-from t2i_reid.loss import sdm_loss_from_sim, id_loss
-from t2i_reid.model import make_model, DualEncoder, TextGuidedDeformable
+from t2i_reid.loss import sdm_loss_from_sim, id_loss, pseudo_text_losses
+from t2i_reid.model import make_model, DualEncoder, TextGuidedDeformable, PseudoTextMatcher
 from t2i_reid.utils import t2i_metrics
 
 CKPT_NAME = 'checkpoint_latest.pth'
@@ -105,6 +105,9 @@ def build_model(cfg, num_classes):
         return TextGuidedDeformable(clip_model, num_classes, embed_dim=m.embed_dim, grid_size=m.grid_size,
                                     num_heads=m.num_heads, num_points=m.num_points, text_depth=m.text_depth,
                                     spatial_depth=m.spatial_depth, dropout=m.dropout, pool=m.pool)
+    if m.arch == 'pseudo_text':
+        return PseudoTextMatcher(clip_model, num_classes, embed_dim=m.embed_dim, num_slots=m.num_slots,
+                                 num_heads=m.num_heads, depth=m.depth, mlp_ratio=m.mlp_ratio, head_hidden=m.head_hidden)
     raise ValueError(f'unknown model.arch {m.arch!r}')
 
 
@@ -118,7 +121,7 @@ def build_optimizer(cfg, model):
         if not param.requires_grad:
             continue
         lr_key = 'backbone' if name.startswith('clip.') else 'head'
-        decay_key = 'no_decay' if param.ndim <= 1 or 'spatial_tokens' in name else 'decay'
+        decay_key = 'no_decay' if param.ndim <= 1 or any(k in name for k in ('spatial_tokens', 'slots', 'null_cond')) else 'decay'
         groups[(lr_key, decay_key)].append(param)
     lrs = {'backbone': cfg.optim.lr, 'head': cfg.optim.head_lr}
     param_groups = [{'params': params, 'name': f'{lr_key}/{decay_key}', 'lr': lrs[lr_key],
@@ -184,17 +187,18 @@ def evaluate_pairwise(model, query_loader, gallery_loader, device, autocast, pai
     """
 
     model.eval()
-    tokens, masks, t_eot, q_pids, image_tokens, g_pids = [], [], [], [], [], []
+    text_parts, q_pids, image_tokens, g_pids = [], [], [], []
 
     with autocast():
         for batch in query_loader:
-            tok, mask, t = model.encode_text(batch['caption'].to(device, non_blocking=True))
-            tokens.append(tok), masks.append(mask), t_eot.append(t), q_pids.append(batch['pid'])
+            # (tokens, mask, EOT feature) and, for the pseudo-text model, its per-slot query summary
+            text_parts.append(model.encode_text(batch['caption'].to(device, non_blocking=True)))
+            q_pids.append(batch['pid'])
         for batch in gallery_loader:
             image_tokens.append(model.encode_image(batch['image'].to(device, non_blocking=True)))
             g_pids.append(batch['pid'])
 
-    text = (torch.cat(tokens), torch.cat(masks), torch.cat(t_eot))
+    text = tuple(torch.cat(parts) for parts in zip(*text_parts))
     q_pids = torch.cat(q_pids).to(device)
     if max_queries:
         text, q_pids = tuple(x[:max_queries] for x in text), q_pids[:max_queries]
@@ -204,14 +208,19 @@ def evaluate_pairwise(model, query_loader, gallery_loader, device, autocast, pai
     sim = torch.empty(num_q * num_g, device=device)
     start_time = time.time()
     with autocast():
-        values = model.deform.project_values(image_tokens[:, 1:])                         # once per gallery image
+        values = (model.prepare_gallery if hasattr(model, 'prepare_gallery') else
+                  lambda x: model.deform.project_values(x[:, 1:]))(image_tokens)             # once per gallery image
         for start in range(0, num_q * num_g, pairs_per_chunk):
             k = torch.arange(start, min(start + pairs_per_chunk, num_q * num_g), device=device)
             sim[start:start + len(k)] = model.score_pairs(text, image_tokens, k // num_g, k % num_g, values)['score'].float()
     logger.info(f'Pairwise eval: {num_q} x {num_g} = {num_q * num_g} pairs in {time.time() - start_time:.0f}s')
 
     metrics = t2i_metrics(sim.view(num_q, num_g), q_pids, g_pids)
-    dual = F.normalize(text[2].float(), dim=-1) @ F.normalize(image_tokens[:, 0].float(), dim=-1).t()
+    if hasattr(model, 'dual_sim'):                                  # pseudo-text model: rank with the query-free pseudo caption
+        with autocast():
+            dual = model.dual_sim(text, image_tokens)
+    else:
+        dual = F.normalize(text[2].float(), dim=-1) @ F.normalize(image_tokens[:, 0].float(), dim=-1).t()
     metrics.update({f'dual_{k}': v for k, v in t2i_metrics(dual, q_pids, g_pids).items()})
     model.train()
 
@@ -289,6 +298,12 @@ def train_step(cfg, model, batch, device, autocast):
     l_sdm = sdm_loss_from_sim(sim, pids, cfg.loss.temperature)
     l_id = id_loss(out['image_logits'], out['text_logits'], pids)
     loss = cfg.loss.sdm_weight * l_sdm + cfg.loss.id_weight * l_id
+    aux = {}
+    if 'pseudo_feat' in out:                                        # pseudo-text model: grounding + anti-copy terms
+        l_ground, l_copy, aux = pseudo_text_losses(out['pseudo_feat'], out['null_feat'], out['text_feat'], pids,
+                                                   cfg.loss.copy_margin)
+        loss = loss + cfg.loss.ground_weight * l_ground + cfg.loss.copy_weight * l_copy
+        aux.update(loss_ground=l_ground.item(), loss_copy=l_copy.item())
 
     with torch.no_grad():
 
@@ -305,6 +320,10 @@ def train_step(cfg, model, batch, device, autocast):
             'sim_pos': sim[same].mean().item(),
             'sim_neg': sim[~same].mean().item() if (~same).any() else 0.0,
         }
+
+        stats.update(aux)
+        if 'null_sim' in out:
+            stats['null_batch_r1'] = same[torch.arange(len(pids)), out['null_sim'].detach().argmax(1)].float().mean().item()
 
         if 'locations' in out:
             stats.update(offset_stats(model, out['locations']))
@@ -336,6 +355,7 @@ def main():
 
     # --- model / optimisation ---
     model = build_model(cfg, dataset.num_train_pids).to(device)
+    model.checkpoint_pairs = cfg.model.get('checkpoint_pairs', 0)
     optimizer = build_optimizer(cfg, model)
     scheduler = build_scheduler(cfg, optimizer, total_steps, steps_per_epoch)
     params = [p for p in model.parameters() if p.requires_grad]
@@ -406,7 +426,10 @@ def main():
                             f"grad_norm {avg['grad_norm']:.3f} | batch_r1 {avg['batch_t2i_r1']:.3f} | "
                             + (f"offset disp {avg['offset_disp']:.2f} text_std {avg['offset_text_std']:.3f} | "
                                if 'offset_disp' in avg else '')
-                            + (f"gamma {avg['gamma']:.4f} | " if 'gamma' in avg else '') +
+                            + (f"gamma {avg['gamma']:.4f} | " if 'gamma' in avg else '')
+                            + (f"ground {avg['loss_ground']:.3f} copy {avg['loss_copy']:.3f} copy_cos {avg['copy_cos']:.3f} "
+                               f"own_cos {avg['own_cos']:.3f} cond_shift {avg['cond_shift']:.4f} null_r1 {avg['null_batch_r1']:.3f} | "
+                               if 'copy_cos' in avg else '') +
                             f"lr {lrs['backbone']:.2e} | {window_steps * cfg.data.batch_size / elapsed:.1f} samples/s | "
                             f"peak mem {torch.cuda.max_memory_allocated() / 2**30 if device.type == 'cuda' else 0:.1f} GB")
                 wandb_log({**{f'train/{k}': v for k, v in avg.items()},

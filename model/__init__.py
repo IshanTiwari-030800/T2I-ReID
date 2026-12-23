@@ -6,3 +6,4 @@ from .models import (
 )
 from .dual_encoder import DualEncoder
 from .text_guided import DeformableAttention, TextGuidedDeformable
+from .pseudo_text import PseudoTextMatcher
